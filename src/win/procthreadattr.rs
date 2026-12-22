@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Threading::{
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x00020016;
 
 pub struct ProcThreadAttributeList {
-    data: Vec<u8>,
+    data: Vec<usize>,
 }
 
 impl ProcThreadAttributeList {
@@ -24,11 +24,13 @@ impl ProcThreadAttributeList {
                 &mut bytes_required,
             )
         };
-        let mut data = Vec::with_capacity(bytes_required);
-        // We have the right capacity, so force the vec to consider itself
-        // that length.  The contents of those bytes will be maintained
-        // by the win32 apis used in this impl.
-        unsafe { data.set_len(bytes_required) };
+        ensure!(
+            bytes_required != 0,
+            "failed to query process attribute list size: {}",
+            IoError::last_os_error()
+        );
+        // Windows returns a byte count for an opaque, pointer-aligned list.
+        let mut data = vec![0usize; bytes_required.div_ceil(mem::size_of::<usize>())];
 
         let attr_ptr = data.as_mut_slice().as_mut_ptr() as *mut _;
         let res = unsafe {
