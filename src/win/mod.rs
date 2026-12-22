@@ -13,6 +13,8 @@ pub mod conpty;
 mod procthreadattr;
 mod pseudocon;
 
+pub use pseudocon::{configure_bundled_conpty, conpty_status, ConptyBackend, ConptyStatus};
+
 use filedescriptor::OwnedHandle;
 
 #[derive(Debug)]
