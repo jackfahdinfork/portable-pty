@@ -2,7 +2,8 @@
 name = "portable-pty"
 version = "0.9.0"
 edition = "2018"
-repository = "https://github.com/wezterm/wezterm"
+repository = "https://github.com/jackfahdinfork/portable-pty"
+publish = false
 description = "Cross platform pty interface"
 license = "MIT"
 documentation = "https://docs.rs/portable-pty"
@@ -28,6 +29,7 @@ lazy_static.workspace = true
 shared_library.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Environment",
     "Win32_System_Threading",
@@ -37,3 +39,25 @@ winreg.workspace = true
 [dev-dependencies]
 futures.workspace = true
 smol.workspace = true
+
+# Keep the dependency declarations above aligned with WezTerm's pty/Cargo.toml.
+[workspace]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1.0"
+bitflags = "1.3"
+downcast-rs = "1.0"
+filedescriptor = "0.8.3"
+futures = "0.3"
+lazy_static = "1.4"
+libc = "0.2"
+log = "0.4"
+nix = "0.29"
+serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
+serial2 = "0.2"
+shared_library = "0.1"
+shell-words = "1.1"
+smol = "2.0"
+windows-sys = { version = "0.61.2", default-features = false }
+winreg = "0.10"
