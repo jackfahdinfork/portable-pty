@@ -1,3 +1,5 @@
+mod host;
+
 use super::WinChild;
 use crate::cmdbuilder::CommandBuilder;
 use crate::win::procthreadattr::ProcThreadAttributeList;
@@ -90,10 +92,10 @@ impl ConptyStatus {
 
 fn bundled_conpty() -> Option<&'static ConPtyFuncs> {
     let path = BUNDLED_PATH.get_or_init(|| None).as_deref()?;
-    let funcs = BUNDLED.get_or_init(|| match ConPtyFuncs::open(path) {
+    let funcs = BUNDLED.get_or_init(|| match host::load_bundled(path) {
         Ok(funcs) => Some(funcs),
         Err(error) => {
-            status().fallback_reason = Some(format!("Bundled ConPTY load failed: {error:?}"));
+            status().fallback_reason = Some(error);
             None
         }
     });
