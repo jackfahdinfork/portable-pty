@@ -81,36 +81,53 @@ pub struct ConPtySlavePty {
     inner: Arc<Mutex<Inner>>,
 }
 
+impl ConPtyMasterPty {
+    fn lock(&self) -> anyhow::Result<std::sync::MutexGuard<'_, Inner>> {
+        self.inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ConPTY lock poisoned"))
+    }
+
+    fn take_input(&self) -> anyhow::Result<FileDescriptor> {
+        self.lock()?
+            .writable
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("writer already taken"))
+    }
+}
+
 impl MasterPty for ConPtyMasterPty {
     fn resize(&self, size: PtySize) -> anyhow::Result<()> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock()?;
         inner.resize(size.rows, size.cols, size.pixel_width, size.pixel_height)
     }
 
     fn get_size(&self) -> Result<PtySize, Error> {
-        let inner = self.inner.lock().unwrap();
-        Ok(inner.size.clone())
+        let inner = self.lock()?;
+        Ok(inner.size)
     }
 
     fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
-        Ok(Box::new(self.inner.lock().unwrap().readable.try_clone()?))
+        Ok(Box::new(self.lock()?.readable.try_clone()?))
     }
 
     fn take_writer(&self) -> anyhow::Result<Box<dyn std::io::Write + Send>> {
-        Ok(Box::new(
-            self.inner
-                .lock()
-                .unwrap()
-                .writable
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("writer already taken"))?,
-        ))
+        Ok(Box::new(self.take_input()?))
+    }
+
+    fn take_cancellable_writer(
+        &self,
+    ) -> anyhow::Result<(crate::CancellableWriter, crate::WriteCancellation)> {
+        crate::CancellableWriter::new(self.take_input()?)
     }
 }
 
 impl SlavePty for ConPtySlavePty {
     fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<Box<dyn Child + Send + Sync>> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ConPTY lock poisoned"))?;
         let child = inner.con.spawn_command(cmd)?;
         Ok(Box::new(child))
     }
