@@ -39,6 +39,9 @@ impl EnvEntry {
     }
 }
 
+#[cfg(windows)]
+mod windows_env;
+
 #[cfg(unix)]
 fn get_shell() -> String {
     use nix::unistd::{access, AccessFlags};
@@ -103,94 +106,7 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStringExt;
-        use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
-        use winreg::enums::{RegType, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-        use winreg::types::FromRegValue;
-        use winreg::{RegKey, RegValue};
-
-        fn reg_value_to_string(value: &RegValue) -> anyhow::Result<OsString> {
-            match value.vtype {
-                RegType::REG_EXPAND_SZ => {
-                    let src = unsafe {
-                        std::slice::from_raw_parts(
-                            value.bytes.as_ptr() as *const u16,
-                            value.bytes.len() / 2,
-                        )
-                    };
-                    let size =
-                        unsafe { ExpandEnvironmentStringsW(src.as_ptr(), std::ptr::null_mut(), 0) };
-                    let mut buf = vec![0u16; size as usize + 1];
-                    unsafe {
-                        ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
-                    };
-
-                    let mut buf = buf.as_slice();
-                    while let Some(0) = buf.last() {
-                        buf = &buf[0..buf.len() - 1];
-                    }
-                    Ok(OsString::from_wide(buf))
-                }
-                _ => Ok(OsString::from_reg_value(value)?),
-            }
-        }
-
-        if let Ok(sys_env) = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey("System\\CurrentControlSet\\Control\\Session Manager\\Environment")
-        {
-            for res in sys_env.enum_values() {
-                if let Ok((name, value)) = res {
-                    if name.to_ascii_lowercase() == "username" {
-                        continue;
-                    }
-                    if let Ok(value) = reg_value_to_string(&value) {
-                        log::trace!("adding SYS env: {:?} {:?}", name, value);
-                        env.insert(
-                            EnvEntry::map_key(name.clone().into()),
-                            EnvEntry {
-                                is_from_base_env: true,
-                                preferred_key: name.into(),
-                                value,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-
-        if let Ok(sys_env) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment") {
-            for res in sys_env.enum_values() {
-                if let Ok((name, value)) = res {
-                    if let Ok(value) = reg_value_to_string(&value) {
-                        // Merge the system and user paths together
-                        let value = if name.to_ascii_lowercase() == "path" {
-                            match env.get(&EnvEntry::map_key(name.clone().into())) {
-                                Some(entry) => {
-                                    let mut result = OsString::new();
-                                    result.push(&entry.value);
-                                    result.push(";");
-                                    result.push(&value);
-                                    result
-                                }
-                                None => value,
-                            }
-                        } else {
-                            value
-                        };
-
-                        log::trace!("adding USER env: {:?} {:?}", name, value);
-                        env.insert(
-                            EnvEntry::map_key(name.clone().into()),
-                            EnvEntry {
-                                is_from_base_env: true,
-                                preferred_key: name.into(),
-                                value,
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        env = windows_env::refresh(env);
     }
 
     env
@@ -389,6 +305,13 @@ impl CommandBuilder {
                 }
             },
         )
+    }
+
+    /// Iterate every environment entry without losing non-Unicode values.
+    pub fn iter_full_env(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.envs
+            .values()
+            .map(|entry| (entry.preferred_key.as_os_str(), entry.value.as_os_str()))
     }
 
     pub fn iter_full_env_as_str(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -782,6 +705,18 @@ mod tests {
         assert!(is_cwd_relative_path("../foo"));
         assert!(!is_cwd_relative_path("foo"));
         assert!(!is_cwd_relative_path("/foo"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_environment_preserves_non_unicode_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut cmd = CommandBuilder::new("dummy");
+        cmd.env_clear();
+        let raw = OsStr::from_bytes(b"raw-\xff");
+        cmd.env("RAW", raw);
+        assert_eq!(cmd.iter_full_env().next(), Some((OsStr::new("RAW"), raw)));
+        assert_eq!(cmd.iter_full_env_as_str().count(), 0);
     }
 
     #[test]
