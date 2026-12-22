@@ -41,12 +41,9 @@ fn reg_value_to_env(value: &winreg::RegValue) -> anyhow::Result<RegistryEnvValue
 
     let expandable = value.vtype == RegType::REG_EXPAND_SZ;
     let value = if expandable {
-        anyhow::ensure!(value.bytes.len() & 1 == 0, "invalid REG_EXPAND_SZ length");
-        let mut wide: Vec<u16> = value
-            .bytes
-            .chunks_exact(2)
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-            .collect();
+        let (units, rest) = value.bytes.as_chunks::<2>();
+        anyhow::ensure!(rest.is_empty(), "invalid REG_EXPAND_SZ length");
+        let mut wide: Vec<u16> = units.iter().copied().map(u16::from_le_bytes).collect();
         while wide.last() == Some(&0) {
             wide.pop();
         }
@@ -307,6 +304,15 @@ mod tests {
             ],
         );
         assert_eq!(env_value(&env, "PATH"), OsStr::new("C:\\test-new\\bin"));
+    }
+
+    #[test]
+    fn registry_expansion_rejects_incomplete_utf16_units() {
+        let raw = winreg::RegValue {
+            bytes: vec![b'A', 0, b'B'],
+            vtype: winreg::enums::RegType::REG_EXPAND_SZ,
+        };
+        assert!(reg_value_to_env(&raw).is_err());
     }
 
     #[test]
