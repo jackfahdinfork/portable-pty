@@ -3,11 +3,11 @@ use crate::cmdbuilder::CommandBuilder;
 use crate::win::procthreadattr::ProcThreadAttributeList;
 use anyhow::{ensure, Context as _, Error};
 use filedescriptor::{FileDescriptor, OwnedHandle};
-use lazy_static::lazy_static;
 use shared_library::shared_library;
 use std::io::Error as IoError;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::{mem, ptr};
 use windows_sys::core::HRESULT;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, S_OK};
@@ -37,29 +37,23 @@ shared_library!(ConPtyFuncs,
     pub fn ClosePseudoConsole(hpc: HPCON),
 );
 
-fn load_conpty() -> ConPtyFuncs {
-    // If the kernel doesn't export these functions then their system is
-    // too old and we cannot run.
-    let kernel = ConPtyFuncs::open(Path::new("kernel32.dll")).expect(
-        "this system does not support conpty.  Windows 10 October 2018 or newer is required",
-    );
+static SYSTEM: OnceLock<ConPtyFuncs> = OnceLock::new();
 
-    // We prefer to use a sideloaded conpty.dll and openconsole.exe host deployed
-    // alongside the application.  We check for this after checking for kernel
-    // support so that we don't try to proceed and do something crazy.
-    if let Ok(sideloaded) = ConPtyFuncs::open(Path::new("conpty.dll")) {
-        sideloaded
-    } else {
-        kernel
+fn system_conpty() -> Result<&'static ConPtyFuncs, Error> {
+    if let Some(funcs) = SYSTEM.get() {
+        return Ok(funcs);
     }
-}
-
-lazy_static! {
-    static ref CONPTY: ConPtyFuncs = load_conpty();
+    let funcs = ConPtyFuncs::open(Path::new("kernel32.dll")).map_err(|error| {
+        anyhow::anyhow!(
+            "ConPTY is unavailable (Windows 10 October 2018 or newer required): {error:?}"
+        )
+    })?;
+    Ok(SYSTEM.get_or_init(|| funcs))
 }
 
 pub struct PseudoCon {
     con: HPCON,
+    funcs: &'static ConPtyFuncs,
 }
 
 unsafe impl Send for PseudoCon {}
@@ -67,15 +61,24 @@ unsafe impl Sync for PseudoCon {}
 
 impl Drop for PseudoCon {
     fn drop(&mut self) {
-        unsafe { (CONPTY.ClosePseudoConsole)(self.con) };
+        unsafe { (self.funcs.ClosePseudoConsole)(self.con) };
     }
 }
 
 impl PseudoCon {
     pub fn new(size: COORD, input: FileDescriptor, output: FileDescriptor) -> Result<Self, Error> {
+        Self::create(system_conpty()?, size, &input, &output)
+    }
+
+    fn create(
+        funcs: &'static ConPtyFuncs,
+        size: COORD,
+        input: &FileDescriptor,
+        output: &FileDescriptor,
+    ) -> Result<Self, Error> {
         let mut con: HPCON = INVALID_HANDLE_VALUE;
         let result = unsafe {
-            (CONPTY.CreatePseudoConsole)(
+            (funcs.CreatePseudoConsole)(
                 size,
                 input.as_raw_handle(),
                 output.as_raw_handle(),
@@ -90,11 +93,11 @@ impl PseudoCon {
             "failed to create pseudo console: HRESULT {}",
             result
         );
-        Ok(Self { con })
+        Ok(Self { con, funcs })
     }
 
     pub fn resize(&self, size: COORD) -> Result<(), Error> {
-        let result = unsafe { (CONPTY.ResizePseudoConsole)(self.con, size) };
+        let result = unsafe { (self.funcs.ResizePseudoConsole)(self.con, size) };
         ensure!(
             result == S_OK,
             "failed to resize console to {}x{}: HRESULT: {}",
