@@ -56,8 +56,15 @@ fn wait_for_exit(proc: &OwnedHandle) -> IoResult<ExitStatus> {
 }
 
 fn terminate_process(proc: &OwnedHandle) -> IoResult<()> {
+    if process_status(proc, 0)?.is_some() {
+        return Ok(());
+    }
     if unsafe { TerminateProcess(proc.as_raw_handle(), 1) } == 0 {
-        return Err(IoError::last_os_error());
+        // The child can exit between the initial check and TerminateProcess.
+        let error = IoError::last_os_error();
+        if !matches!(process_status(proc, 0), Ok(Some(_))) {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -196,6 +203,18 @@ mod process_tests {
         assert_eq!(child.try_wait().unwrap().unwrap().exit_code(), 259);
         assert_eq!(child.wait().unwrap().exit_code(), 259);
         assert_eq!(smol::block_on(child).unwrap().exit_code(), 259);
+    }
+
+    #[test]
+    fn termination_is_idempotent_after_exit() {
+        let (mut process, mut child) = spawn("set /p answer=");
+        let mut killer = child.clone_killer();
+        assert!(child.try_wait().unwrap().is_none());
+        killer.kill().unwrap();
+        assert_eq!(child.wait().unwrap().exit_code(), 1);
+        child.kill().unwrap();
+        killer.kill().unwrap();
+        process.wait().unwrap();
     }
 
     #[test]
